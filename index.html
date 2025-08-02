@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bounding Box Annotation Tool</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        canvas {
+            cursor: crosshair;
+            border-radius: 0.5rem;
+            max-width: 100%;
+            max-height: 100%;
+            object-fit: contain;
+        }
+        .drop-zone {
+            border: 2px dashed #cbd5e1;
+            transition: background-color 0.2s, border-color 0.2s;
+        }
+        .drop-zone-active {
+            background-color: #e0f2fe;
+            border-color: #38bdf8;
+        }
+        .btn {
+            transition: all 0.2s ease-in-out;
+        }
+        .btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+        }
+        /* Style for the created boxes list */
+        #box-list li:hover {
+            background-color: #f1f5f9; /* slate-100 */
+        }
+    </style>
+</head>
+<body class="bg-slate-100 text-slate-800 antialiased">
+
+    <div class="container mx-auto p-4 md:p-8">
+        <header class="text-center mb-8">
+            <h1 class="text-3xl md:text-4xl font-bold text-slate-900">Bounding Box Annotation Tool</h1>
+            <p class="text-slate-600 mt-2">Paste a PNG image, draw boxes, or load them from JSON.</p>
+        </header>
+
+        <main class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            <!-- Left Column: Controls -->
+            <div class="lg:col-span-1 bg-white p-6 rounded-xl shadow-lg flex flex-col">
+                <div>
+                    <h2 class="text-xl font-bold mb-4 border-b pb-2">Controls</h2>
+                    
+                    <div class="mb-6">
+                        <label class="block text-sm font-medium text-slate-700 mb-1">Mouse Coordinates (Original Image)</label>
+                        <div id="coords" class="bg-slate-100 text-center font-mono py-2 px-3 rounded-md text-slate-900 h-10 flex items-center justify-center">
+                            X: 0, Y: 0
+                        </div>
+                    </div>
+
+                    <div class="mb-6">
+                        <label for="json-input" class="block text-sm font-medium text-slate-700 mb-1">Load Boxes from JSON</label>
+                        <textarea id="json-input" rows="4" class="w-full p-2 border border-slate-300 rounded-md focus:ring-2 focus:ring-sky-500 focus:border-sky-500 transition" placeholder="Paste JSON here..."></textarea>
+                    </div>
+
+                    <div class="flex flex-col space-y-3">
+                        <button id="draw-json-btn" class="btn w-full bg-sky-500 text-white font-semibold py-2 px-4 rounded-lg shadow-md hover:bg-sky-600">Draw from JSON</button>
+                        <button id="clear-boxes-btn" class="btn w-full bg-red-500 text-white font-semibold py-2 px-4 rounded-lg shadow-md hover:bg-red-600">Clear All Boxes</button>
+                    </div>
+                </div>
+
+                <!-- NEW: Created Boxes List -->
+                <div class="mt-8 flex-grow flex flex-col min-h-0">
+                    <h3 class="text-lg font-bold mb-2 border-b pb-2">Created Boxes</h3>
+                    <div id="box-list-container" class="flex-grow overflow-y-auto bg-slate-50 rounded-md p-2">
+                        <ul id="box-list">
+                            <!-- Box items will be inserted here by JavaScript -->
+                        </ul>
+                        <p id="no-boxes-message" class="text-center text-slate-500 p-4">No boxes created yet.</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Right Column: Canvas -->
+            <div id="canvas-container" class="lg:col-span-2 bg-white p-4 rounded-xl shadow-lg flex items-center justify-center min-h-[400px] lg:min-h-[600px] drop-zone">
+                <canvas id="main-canvas" style="display: none;"></canvas>
+                <div id="placeholder" class="text-center text-slate-500">
+                    <p class="text-lg font-semibold">Paste your PNG image anywhere on the page</p>
+                    <p>(Ctrl+V or Command+V)</p>
+                </div>
+            </div>
+        </main>
+        
+        <!-- Custom Modal for Alerts -->
+        <div id="modal" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center hidden z-50">
+            <div class="bg-white p-6 rounded-lg shadow-xl max-w-sm w-full text-center">
+                <p id="modal-message" class="mb-4 text-lg"></p>
+                <button id="modal-close-btn" class="bg-sky-500 text-white font-semibold py-2 px-6 rounded-lg hover:bg-sky-600">OK</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- DOM Element Selection ---
+        const canvas = document.getElementById('main-canvas');
+        const ctx = canvas.getContext('2d');
+        const coordsDisplay = document.getElementById('coords');
+        const jsonInput = document.getElementById('json-input');
+        const drawJsonBtn = document.getElementById('draw-json-btn');
+        const clearBoxesBtn = document.getElementById('clear-boxes-btn');
+        const placeholder = document.getElementById('placeholder');
+        const canvasContainer = document.getElementById('canvas-container');
+        const modal = document.getElementById('modal');
+        const modalMessage = document.getElementById('modal-message');
+        const modalCloseBtn = document.getElementById('modal-close-btn');
+        // New elements for the box list
+        const boxList = document.getElementById('box-list');
+        const noBoxesMessage = document.getElementById('no-boxes-message');
+
+        // --- State Management ---
+        let backgroundImage = null;
+        let boundingBoxes = []; // Stores boxes in original image coordinates
+        let imageScale = 1; 
+        let isDrawing = false;
+        let startX, startY; 
+        let highlightedBoxIndex = -1; // Index of the box to highlight
+
+        // --- Utility Functions ---
+        
+        function showAlert(message) {
+            modalMessage.textContent = message;
+            modal.classList.remove('hidden');
+        }
+
+        /**
+         * Updates the list of created bounding boxes in the UI.
+         */
+        function updateBoxList() {
+            boxList.innerHTML = ''; // Clear existing list
+            if (boundingBoxes.length === 0) {
+                noBoxesMessage.style.display = 'block';
+            } else {
+                noBoxesMessage.style.display = 'none';
+                boundingBoxes.forEach((box, index) => {
+                    const li = document.createElement('li');
+                    li.className = 'flex justify-between items-center p-2 rounded-md cursor-pointer transition-colors';
+                    li.dataset.index = index;
+
+                    const labelSpan = document.createElement('span');
+                    labelSpan.className = 'text-sm font-medium text-slate-800';
+                    labelSpan.textContent = box.label;
+                    
+                    const deleteBtn = document.createElement('button');
+                    deleteBtn.innerHTML = '&#x2715;'; // X mark
+                    deleteBtn.className = 'text-red-500 hover:text-red-700 font-bold px-2';
+                    deleteBtn.title = 'Delete box';
+
+                    li.appendChild(labelSpan);
+                    li.appendChild(deleteBtn);
+                    boxList.appendChild(li);
+
+                    // Event listeners for list items
+                    li.addEventListener('mouseenter', () => {
+                        highlightedBoxIndex = index;
+                        redraw();
+                    });
+                    li.addEventListener('mouseleave', () => {
+                        highlightedBoxIndex = -1;
+                        redraw();
+                    });
+                    deleteBtn.addEventListener('click', (e) => {
+                        e.stopPropagation(); // Prevent mouseenter from firing on the li
+                        boundingBoxes.splice(index, 1);
+                        updateBoxList();
+                        redraw();
+                    });
+                });
+            }
+        }
+
+        function redraw() {
+            if (!backgroundImage) return;
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(backgroundImage, 0, 0, canvas.width, canvas.height);
+
+            boundingBoxes.forEach((box, index) => {
+                const isHighlighted = (index === highlightedBoxIndex);
+                ctx.strokeStyle = isHighlighted ? '#16a34a' : '#0ea5e9'; // Green for highlight, blue otherwise
+                ctx.lineWidth = isHighlighted ? 3 : 2;
+                
+                const displayX = box.x * imageScale;
+                const displayY = box.y * imageScale;
+                const displayW = box.w * imageScale;
+                const displayH = box.h * imageScale;
+                ctx.strokeRect(displayX, displayY, displayW, displayH);
+
+                if (box.label) {
+                    const labelText = box.sub_label ? `${box.label}: ${box.sub_label}` : box.label;
+                    ctx.fillStyle = isHighlighted ? '#16a34a' : '#0ea5e9';
+                    ctx.font = '14px Inter, sans-serif';
+                    
+                    const textMetrics = ctx.measureText(labelText);
+                    const textWidth = textMetrics.width;
+                    const textHeight = 14; 
+
+                    ctx.fillRect(displayX, displayY - textHeight - 4, textWidth + 8, textHeight + 4);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillText(labelText, displayX + 4, displayY - 4);
+                }
+            });
+        }
+        
+        function loadImage(imageSrc) {
+            const img = new Image();
+            img.onload = () => {
+                backgroundImage = img;
+                
+                const containerWidth = canvasContainer.clientWidth - 32; // Subtract padding
+                const containerHeight = canvasContainer.clientHeight - 32;
+                const widthScale = containerWidth / img.width;
+                const heightScale = containerHeight / img.height;
+                imageScale = Math.min(widthScale, heightScale, 1); 
+
+                canvas.width = img.width * imageScale;
+                canvas.height = img.height * imageScale;
+
+                placeholder.style.display = 'none';
+                canvas.style.display = 'block';
+                canvasContainer.classList.remove('drop-zone-active');
+
+                redraw();
+            };
+            img.src = imageSrc;
+        }
+
+        // --- Event Handlers ---
+
+        window.addEventListener('paste', (e) => {
+            const items = (e.clipboardData || e.originalEvent.clipboardData).items;
+            for (const item of items) {
+                if (item.type.indexOf('image') !== -1) {
+                    const blob = item.getAsFile();
+                    const reader = new FileReader();
+                    reader.onload = (event) => loadImage(event.target.result);
+                    reader.readAsDataURL(blob);
+                    e.preventDefault(); 
+                    return;
+                }
+            }
+        });
+        
+        ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
+            canvasContainer.addEventListener(eventName, e => {
+                e.preventDefault();
+                e.stopPropagation();
+            }, false)
+        });
+        ['dragenter', 'dragover'].forEach(eventName => {
+            canvasContainer.addEventListener(eventName, () => canvasContainer.classList.add('drop-zone-active'), false);
+        });
+        ['dragleave', 'drop'].forEach(eventName => {
+            canvasContainer.addEventListener(eventName, () => canvasContainer.classList.remove('drop-zone-active'), false);
+        });
+        
+        canvasContainer.addEventListener('drop', (e) => {
+             const files = e.dataTransfer.files;
+             if (files.length > 0 && files[0].type.startsWith('image/')){
+                const reader = new FileReader();
+                reader.onload = (event) => loadImage(event.target.result);
+                reader.readAsDataURL(files[0]);
+             }
+        }, false);
+
+        canvas.addEventListener('mousedown', (e) => {
+            if (!backgroundImage) return;
+            isDrawing = true;
+            startX = e.offsetX;
+            startY = e.offsetY;
+        });
+
+        canvas.addEventListener('mousemove', (e) => {
+            const originalX = Math.round(e.offsetX / imageScale);
+            const originalY = Math.round(e.offsetY / imageScale);
+            coordsDisplay.textContent = `X: ${originalX}, Y: ${originalY}`;
+
+            if (!isDrawing) return;
+
+            const currentX = e.offsetX;
+            const currentY = e.offsetY;
+            
+            redraw(); 
+            ctx.strokeStyle = '#f43f5e';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(startX, startY, currentX - startX, currentY - startY);
+        });
+
+        canvas.addEventListener('mouseup', (e) => {
+            if (!isDrawing) return;
+            isDrawing = false;
+            
+            const endX = e.offsetX;
+            const endY = e.offsetY;
+            
+            const originalStartX = Math.min(startX, endX) / imageScale;
+            const originalStartY = Math.min(startY, endY) / imageScale;
+            const originalW = Math.abs(endX - startX) / imageScale;
+            const originalH = Math.abs(endY - startY) / imageScale;
+
+            if (originalW > 5 && originalH > 5) {
+                const box = {
+                    x: originalStartX, y: originalStartY, w: originalW, h: originalH,
+                    label: `Box ${boundingBoxes.length + 1}`,
+                    sub_label: null
+                };
+                boundingBoxes.push(box);
+            }
+            
+            updateBoxList();
+            redraw();
+        });
+
+        canvas.addEventListener('mouseout', () => {
+            coordsDisplay.textContent = 'X: --, Y: --';
+        });
+
+        drawJsonBtn.addEventListener('click', () => {
+            if (!backgroundImage) {
+                showAlert("Please paste an image first.");
+                return;
+            }
+            try {
+                const data = JSON.parse(jsonInput.value.trim());
+                if (!Array.isArray(data)) throw new Error("JSON data must be an array.");
+
+                data.forEach(item => {
+                    if (item.bbox_2d && item.bbox_2d.length === 4) {
+                        const [x1, y1, x2, y2] = item.bbox_2d;
+                        boundingBoxes.push({
+                            x: x1, y: y1, w: x2 - x1, h: y2 - y1,
+                            label: item.label || 'Loaded Box',
+                            sub_label: item.sub_label || null
+                        });
+                    }
+                });
+                updateBoxList();
+                redraw();
+                jsonInput.value = '';
+            } catch (error) {
+                showAlert(`Invalid JSON format: ${error.message}`);
+            }
+        });
+
+        clearBoxesBtn.addEventListener('click', () => {
+            boundingBoxes = [];
+            highlightedBoxIndex = -1;
+            updateBoxList();
+            redraw();
+        });
+        
+        modalCloseBtn.addEventListener('click', () => modal.classList.add('hidden'));
+        window.addEventListener('resize', () => { if (backgroundImage) loadImage(backgroundImage.src); });
+        
+        // Initial call to set the "no boxes" message
+        updateBoxList();
+    </script>
+</body>
+</html>
